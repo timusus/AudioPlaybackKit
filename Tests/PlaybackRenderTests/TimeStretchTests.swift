@@ -38,7 +38,7 @@ final class TimeStretchTests: XCTestCase {
     func testEachRateShortensOrLengthensByTheRateAndKeepsThePitch() {
         for (rate, expected) in [(0.8, 55125.0), (1.5, 29400), (2, 22050), (3, 14700)] {
             let output = run(tone, rate: rate).flatMap(\.samples)
-            XCTAssertEqual(Double(output.count), expected, accuracy: expected / 200, "rate \(rate)")
+            XCTAssertEqual(Double(output.count), expected, accuracy: 2, "rate \(rate)")
             XCTAssertEqual(frequency(output), 440, accuracy: 5, "rate \(rate)")
         }
     }
@@ -49,9 +49,33 @@ final class TimeStretchTests: XCTestCase {
             var stretch = TimeStretch()
             let streamed = chunks(constant, format: mono).flatMap { stretch.process($0, rate: rate) }.flatMap(\.samples)
             let all = streamed + stretch.finish().flatMap(\.samples)
-            XCTAssertEqual(Double(all.count), 441_000 / rate, accuracy: 441_000 / rate / 200, "rate \(rate)")
+            XCTAssertEqual(Double(all.count), 441_000 / rate, accuracy: 2, "rate \(rate)")
             XCTAssertGreaterThan(Double(streamed.count), 441_000 / rate * 0.8, "streamed before finish, rate \(rate)")
             XCTAssertGreaterThan(all.dropFirst(6000).dropLast(6000).min() ?? 0, 0.4, "rate \(rate)")
+        }
+    }
+
+    /// A tone of exactly 64 samples a period under a linear envelope: a dropped or repeated 512-frame
+    /// block steps the envelope the stretched output follows, which a straight line has no sign of.
+    func testNoBlockIsDroppedOrRepeatedAtAnyRateRateOrChannelCount() {
+        for (sampleRate, channels) in [(44100.0, 1), (48000, 1), (44100, 2), (48000, 2)] {
+            let format = PCMFormat(sampleRate: sampleRate, channelCount: channels)
+            let frames = 132_300
+            let samples = (0..<frames * channels).map { index -> Float in
+                let frame = index / channels
+                return (0.1 + 0.8 * Float(frame) / Float(frames)) * sinf(Float(frame % 64) * 2 * .pi / 64)
+            }
+            for rate in [0.5, 0.75, 1.5, 2, 3, 4] {
+                var stretch = TimeStretch()
+                let output = chunks(samples, format: format).flatMap { stretch.process($0, rate: rate) }.flatMap(\.samples)
+                    + stretch.finish().flatMap(\.samples)
+                let levels = stride(from: 6144, to: output.count / channels - 6144 - 512, by: 512).map { start -> Float in
+                    let power = (start..<start + 512).reduce(Float(0)) { $0 + output[$1 * channels] * output[$1 * channels] } / 512
+                    return (2 * power).squareRoot()
+                }
+                let bend = zip(zip(levels, levels.dropFirst()), levels.dropFirst(2)).map { abs($0.0 - 2 * $0.1 + $1) }.max() ?? 1
+                XCTAssertLessThan(bend, 0.0004, "\(sampleRate) Hz x\(channels), rate \(rate)")
+            }
         }
     }
 

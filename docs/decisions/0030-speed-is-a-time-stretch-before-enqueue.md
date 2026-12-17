@@ -149,7 +149,8 @@ not yet pulled less a reserve of one block's pull, and the unit's buffered outpu
 already consumed (counted by input pulled, since above 3x the unit splits a block's pull), so callers
 get the frames they pull and the length stays exact from 0.25x to 4x. `finish` uses
 `flush`, which does read silence past the queue to drain the tail. The lag is refitted to where speech
-lines up with its source (0.3 + 1.456 / rate blocks, two up to 1x).
+lines up with its source (0.3 + 1.456 / rate blocks, at most 2.4). A rate change ends the stretch and starts a fresh unit, which fades
+in over under a block.
 
 `ipto` modulates the amplitudes of a synthetic chord (pure-sine SNR near 1 dB at 1.25-3x, against 46-54
 dB for `nutp`) but keeps the energy at the notes, which is what the chord test now checks.
