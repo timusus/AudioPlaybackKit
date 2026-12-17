@@ -12,11 +12,14 @@ import AVFoundation
 final class TimePitchUnit: StretchUnit {
     /// A frame or so off the unit's own until its first pull.
     private var block: Int
+    private let nominalBlock: Int
 
     // In blocks, fitted to where speech at 0.75-3x lines up with its source best, then a fifth of a block
     // more so a tone burst's smeared onset and end also land within 300 frames of the media.
+    // On the estimated block, which the first pull does not revise, so the lead cut at the start and
+    // the tail rendered at the end agree.
     func lag(_ rate: Double) -> Int {
-        Int((Double(block) * min(2, 0.3 + 1.456 / rate)).rounded())
+        Int((Double(nominalBlock) * min(2, 0.3 + 1.456 / rate)).rounded())
     }
 
     private let channels: Int
@@ -35,6 +38,7 @@ final class TimePitchUnit: StretchUnit {
     init(format: PCMFormat) {
         channels = format.channelCount
         block = Int((format.sampleRate * 512 / 44100).rounded())
+        nominalBlock = block
         var description = AudioComponentDescription(
             componentType: kAudioUnitType_FormatConverter, componentSubType: kAudioUnitSubType_AUiPodTimeOther,
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0

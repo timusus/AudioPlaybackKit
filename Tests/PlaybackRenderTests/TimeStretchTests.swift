@@ -55,6 +55,24 @@ final class TimeStretchTests: XCTestCase {
         }
     }
 
+    func testTheLengthIsExactToAFewFramesAtEverySampleRate() {
+        for sampleRate in [8000.0, 22050, 44100, 48000, 96000] {
+            let format = PCMFormat(sampleRate: sampleRate, channelCount: 1)
+            let frames = 120_000
+            for rate in [0.5, 0.8, 1.5, 2, 3, 4] {
+                var stretch = TimeStretch()
+                var output = 0
+                for start in stride(from: 0, to: frames, by: 1000) {
+                    let tag = SegmentTag(item: 1, mediaStartFrame: Int64(start), frameCount: 1000)
+                    output += stretch.process(TaggedChunk(samples: [Float](repeating: 0.5, count: 1000), format: format, tags: [tag]), rate: rate)
+                        .reduce(0) { $0 + Int($1.frameCount) }
+                }
+                output += stretch.finish().reduce(0) { $0 + Int($1.frameCount) }
+                XCTAssertEqual(Double(output), Double(frames) / rate, accuracy: 2, "\(sampleRate) Hz, rate \(rate)")
+            }
+        }
+    }
+
     /// Streams 4410-frame chunks of a constant, ten per segment, at each segment's rate; `empty` sends a
     /// zero-frame chunk at the rate first, as the feeder does when the rate changes between chunks.
     private func streamAcrossRateChanges(_ segments: [(rate: Double, empty: Bool)]) -> (output: [Float], spans: [TimeStretch.Span], expected: Double) {
