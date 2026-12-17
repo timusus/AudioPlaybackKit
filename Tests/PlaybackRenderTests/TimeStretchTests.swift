@@ -120,11 +120,12 @@ final class TimeStretchTests: XCTestCase {
     /// would start 80 ms late and its last 80 ms would never come out.
     func testTheOutputLinesUpWithTheMedia() {
         let burst = tone.indices.map { $0 >= 11025 && $0 < 33075 ? tone[$0] : 0 } + [Float](repeating: 0, count: 11025)
-        for (rate, start, end) in [(1.5, 7350, 22050), (3, 3675, 11025)] {
+        for (rate, start, end) in [(0.5, 22050, 66150), (0.75, 14700, 44100), (1.25, 8820, 26460), (1.5, 7350, 22050), (3, 3675, 11025)] {
             let output = run(burst, rate: rate).flatMap(\.samples)
             let loud = output.indices.filter { abs(output[$0]) > 0.125 }
             XCTAssertEqual(Double(loud.first!), Double(start), accuracy: 300, "rate \(rate)")
-            XCTAssertEqual(Double(loud.last!), Double(end), accuracy: 300, "rate \(rate)")
+            // The unit's window spreads a burst's end over about a window of output, twice as long at 0.5x.
+            XCTAssertEqual(Double(loud.last!), Double(end), accuracy: 300 / min(rate, 1), "rate \(rate)")
         }
     }
 

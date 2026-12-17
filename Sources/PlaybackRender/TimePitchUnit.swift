@@ -19,7 +19,7 @@ final class TimePitchUnit: StretchUnit {
     // On the estimated block, which the first pull does not revise, so the lead cut at the start and
     // the tail rendered at the end agree.
     func lag(_ rate: Double) -> Int {
-        Int((Double(nominalBlock) * min(2, 0.3 + 1.456 / rate)).rounded())
+        Int((Double(nominalBlock) * min(2.4, 0.3 + 1.456 / rate)).rounded())
     }
 
     private let channels: Int
