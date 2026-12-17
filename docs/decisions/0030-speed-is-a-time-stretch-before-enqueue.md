@@ -124,4 +124,34 @@ came out with thousands of samples over it at 0.75-3x. `PeakLimitedUnit` limits 
 -1 dBFS again, with a 5 ms lookahead and a 50 ms release, gain linked across channels. Its
 lookahead joins the unit's lag, so the lead cut and `finish` absorb the delay.
 
+## Amendment (2026-12-18): `ipto` is the stretch
+
+Shuttle Podcasts#2244 reported off-sounding speech above 1x. NISQA and DNSMOS there scored `nutp`
+worst or near-worst on coloration at 1.5x and 2x and `ipto` best on MOS, discontinuity and coloration,
+so the unit is now `ipto` and the `nutp` path is gone. STOI could not separate them (table above).
+Mean of four clips (LibriVox, Radiolab, two podcasts), 1.5x / 2x, `TimeStretch` end to end:
+
+| | MOS | discontinuity | coloration |
+|---|---|---|---|
+| `nutp` (transients off) | 3.39 / 2.87 | 3.78 / 3.26 | 3.57 / 3.21 |
+| `ipto` rendered whole (reference) | 3.52 / 2.97 | 3.96 / 3.68 | 3.80 / 3.56 |
+| `ipto` through `TimeStretch` | 3.56 / 3.08 | 4.16 / 3.50 | 3.86 / 3.59 |
+
+Level: `nutp` loses 1.3 / 1.8 dB at 1.5 / 2x; `ipto` about 0 dB.
+
+`TimeStretchSpeechQualityTests` pins it on the speech fixture with a log-spectral distance from the
+source (`nutp` 3.09 / 3.77 dB at 1.5 / 2x, `ipto` 2.5 / 2.7) and with level: `nutp` lost 1.3 / 1.8 dB,
+`ipto` changes under 0.2 dB, so no gain is applied.
+
+Blocks of about 11.6 ms (512 frames at 44.1 kHz, scaled with the sample rate) are handled inside
+`TimePitchUnit`, not by callers. A render never reads past the queued input: it is capped by the input
+not yet pulled less a reserve of one block's pull, and the unit's buffered output counts as input
+already consumed (counted by input pulled, since above 3x the unit splits a block's pull), so callers
+get the frames they pull and the length stays exact from 0.25x to 4x. `finish` uses
+`flush`, which does read silence past the queue to drain the tail. The lag is refitted to where speech
+lines up with its source (0.3 + 1.456 / rate blocks, two up to 1x).
+
+`ipto` modulates the amplitudes of a synthetic chord (pure-sine SNR near 1 dB at 1.25-3x, against 46-54
+dB for `nutp`) but keeps the energy at the notes, which is what the chord test now checks.
+
 Links: [ADR-0018](0018-render-layer.md), [ADR-0026](0026-in-place-processing.md), [usage](../usage.md).
