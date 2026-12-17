@@ -23,7 +23,9 @@ final class FakeStretchUnit: StretchUnit {
         input += samples
     }
 
-    func render(_ frames: Int) -> [Float] {
+    func render(_ frames: Int) -> [Float] { flush(frames) }
+
+    func flush(_ frames: Int) -> [Float] {
         var samples: [Float] = []
         for _ in 0..<frames {
             let start = Int(position) * channels

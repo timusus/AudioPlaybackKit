@@ -8,5 +8,8 @@ protocol StretchUnit: AnyObject {
     /// Output frames by which what comes out at `rate` lags what was pulled.
     func lag(_ rate: Double) -> Int
     func append(_ samples: [Float])
+    /// Up to `frames` output frames, fewer when the unit would read past the queued input to make them.
     func render(_ frames: Int) -> [Float]
+    /// Exactly `frames` output frames, reading silence past the queue: the end of the stream.
+    func flush(_ frames: Int) -> [Float]
 }

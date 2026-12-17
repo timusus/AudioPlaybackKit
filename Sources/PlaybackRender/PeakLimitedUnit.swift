@@ -48,8 +48,12 @@ final class PeakLimitedUnit: StretchUnit {
 
     func append(_ samples: [Float]) { base.append(samples) }
 
-    func render(_ frames: Int) -> [Float] {
-        var samples = base.render(frames)
+    func render(_ frames: Int) -> [Float] { limit(base.render(frames)) }
+
+    func flush(_ frames: Int) -> [Float] { limit(base.flush(frames)) }
+
+    private func limit(_ stretched: [Float]) -> [Float] {
+        var samples = stretched
         for start in stride(from: 0, to: samples.count, by: channels) {
             var peak: Float = 0
             for channel in 0..<channels {

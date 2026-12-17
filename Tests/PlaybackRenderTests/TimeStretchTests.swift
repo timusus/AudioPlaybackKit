@@ -43,6 +43,18 @@ final class TimeStretchTests: XCTestCase {
         }
     }
 
+    func testEveryRateFromAQuarterToFourTimesStreamsExactAndContinuous() {
+        let constant = [Float](repeating: 0.5, count: 441_000)
+        for rate in [0.25, 0.5, 0.75, 1.5, 2, 3, 3.5, 4] {
+            var stretch = TimeStretch()
+            let streamed = chunks(constant, format: mono).flatMap { stretch.process($0, rate: rate) }.flatMap(\.samples)
+            let all = streamed + stretch.finish().flatMap(\.samples)
+            XCTAssertEqual(Double(all.count), 441_000 / rate, accuracy: 441_000 / rate / 200, "rate \(rate)")
+            XCTAssertGreaterThan(Double(streamed.count), 441_000 / rate * 0.8, "streamed before finish, rate \(rate)")
+            XCTAssertGreaterThan(all.dropFirst(6000).dropLast(6000).min() ?? 0, 0.4, "rate \(rate)")
+        }
+    }
+
     /// The unit lags by about 93 ms at 1x and reports none; uncut, a tone heard from 0.5 s at 1.5x
     /// would start 80 ms late and its last 80 ms would never come out.
     func testTheOutputLinesUpWithTheMedia() {
@@ -55,26 +67,27 @@ final class TimeStretchTests: XCTestCase {
         }
     }
 
-    /// A chord's common period (55 Hz here) is below what a pitch-period stretch like Sonic can find,
-    /// which smeared it into noise about 4 dB under the notes at 1.5x and above.
-    func testAChordStaysAChordAtThreeTimes() {
+    /// A chord's common period (55 Hz here) is below what a pitch-period stretch can find, which smeared
+    /// it into noise with Sonic. The spectral unit modulates the notes' amplitudes instead (a pure-sine
+    /// SNR near 1 dB), so this checks that the energy stays at the notes, not that each is a clean sine.
+    func testAChordKeepsItsEnergyAtItsNotesAtThreeTimes() {
         let notes: [Float] = [220, 275, 330]
         let output = run(Self.sine(notes, frames: 132_300), rate: 3).flatMap(\.samples)
         let middle = Array(output[11025..<33075])
-        var residual = middle
-        for note in notes {
-            let omega = 2 * Float.pi * note / 44100
+        func power(at frequency: Float) -> Float {
+            let omega = 2 * Float.pi * frequency / 44100
             var sine: Float = 0, cosine: Float = 0
             for (index, sample) in middle.enumerated() {
                 sine += sample * sinf(omega * Float(index))
                 cosine += sample * cosf(omega * Float(index))
             }
-            for index in residual.indices {
-                residual[index] -= 2 / Float(middle.count) * (sine * sinf(omega * Float(index)) + cosine * cosf(omega * Float(index)))
-            }
+            return sine * sine + cosine * cosine
         }
-        let energy = middle.reduce(0) { $0 + $1 * $1 }, noise = residual.reduce(0) { $0 + $1 * $1 }
-        XCTAssertGreaterThan(10 * log10(energy / noise), 25)
+        let total = (100...500).reduce(Float(0)) { $0 + power(at: Float($1)) }
+        let atNotes = (100...500).filter { hertz in notes.contains { abs(Float(hertz) - $0) <= $0 * 0.04 } }
+            .reduce(Float(0)) { $0 + power(at: Float($1)) }
+        // Measured 0.77 with ipto; spread evenly over 100-500 Hz the notes' bands would hold about 0.17.
+        XCTAssertGreaterThan(atNotes / total, 0.6)
     }
 
     func testTheSpansCoverEveryMediaFrameOnceAndSumToTheOutput() {

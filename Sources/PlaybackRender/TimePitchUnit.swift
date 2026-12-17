@@ -4,23 +4,24 @@ import AudioToolbox
 // UnsafeMutableAudioBufferListPointer comes from this overlay on iOS; macOS finds it without.
 import AVFoundation
 
-/// Apple's AUNewTimePitch, the unit behind `AVAudioUnitTimePitch`, rendered on the caller's thread.
-/// The exact pull and the lag were measured at 0.5-4x, any block size and 8-192 kHz, while the unit
-/// reports a latency of 0.
+/// Apple's AUiPodTimeOther (`ipto`), the unit Pocket Casts uses, rendered on the caller's thread.
+/// It works in blocks of 11.6 ms (512 frames at 44.1 kHz, scaling with the sample rate within a frame),
+/// pulling a block's input and keeping the output it has not been asked for, while it reports a latency
+/// of 0. A render therefore pulls up to a block of input ahead of the frames it returns, so `render`
+/// holds back what the queue cannot cover and `flush` renders the rest against silence.
 final class TimePitchUnit: StretchUnit {
-    // Measured by bursts and tones through TimeStretch: 256 frames at 8 kHz, 512 at 16, 1024 at 22.05
-    // and 32, 2048 at 44.1 and 48, 4096 from 88.2 up, i.e. 32 ms rounded up to a power of two, capped.
-    // Output lags the pull by a window of input frames plus a window of output frames.
-    private let window: Int
-    private static let largestWindow = 4096
+    /// A frame or so off the unit's own until its first pull.
+    private var block: Int
 
+    // In blocks, fitted to where speech at 0.75-3x lines up with its source best, then a fifth of a block
+    // more so a tone burst's smeared onset and end also land within 300 frames of the media.
     func lag(_ rate: Double) -> Int {
-        window + Int((Double(window) / rate).rounded())
+        Int((Double(block) * min(2, 0.3 + 1.456 / rate)).rounded())
     }
 
     private let channels: Int
     var rate: Double = 1 {
-        didSet { AudioUnitSetParameter(unit, kNewTimePitchParam_Rate, kAudioUnitScope_Global, 0, AudioUnitParameterValue(rate), 0) }
+        didSet { AudioUnitSetParameter(unit, kTimePitchParam_Rate, kAudioUnitScope_Global, 0, AudioUnitParameterValue(rate), 0) }
     }
 
     private let unit: AudioUnit
@@ -31,30 +32,18 @@ final class TimePitchUnit: StretchUnit {
 
     private static let maximumFrames = 8192
 
-    /// The Apple unit and the parameters set on it, so the speech harness can compare settings.
-    struct Algorithm {
-        var subtype: OSType
-        var parameters: [AudioUnitParameterID: AudioUnitParameterValue] = [:]
-
-        /// Transient preservation holds the stretch at 1x on each onset, and speech is mostly onsets: on,
-        /// it scored worst of the settings on speech at 1.5 and 2x (ADR-0030).
-        static let spectral = Algorithm(subtype: kAudioUnitSubType_NewTimePitch,
-                                        parameters: [kNewTimePitchParam_EnableTransientPreservation: 0])
-    }
-
-    init(format: PCMFormat, algorithm: Algorithm = .spectral) {
+    init(format: PCMFormat) {
         channels = format.channelCount
-        let frames = Int((format.sampleRate * 32 / 1000).rounded(.up))
-        window = min(1 << (Int.bitWidth - (frames - 1).leadingZeroBitCount), Self.largestWindow)
+        block = Int((format.sampleRate * 512 / 44100).rounded())
         var description = AudioComponentDescription(
-            componentType: kAudioUnitType_FormatConverter, componentSubType: algorithm.subtype,
+            componentType: kAudioUnitType_FormatConverter, componentSubType: kAudioUnitSubType_AUiPodTimeOther,
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0
         )
         var instance: AudioUnit?
         // A system unit present on every supported OS: failing here means the OS is broken.
         guard let component = AudioComponentFindNext(nil, &description),
               AudioComponentInstanceNew(component, &instance) == noErr, let instance else {
-            fatalError("AUNewTimePitch is unavailable")
+            fatalError("AUiPodTimeOther is unavailable")
         }
         unit = instance
         output = AudioBufferList.allocate(maximumBuffers: channels)
@@ -79,9 +68,6 @@ final class TimePitchUnit: StretchUnit {
         AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
                              &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size))
         AudioUnitInitialize(unit)
-        for (parameter, value) in algorithm.parameters {
-            AudioUnitSetParameter(unit, parameter, kAudioUnitScope_Global, 0, value, 0)
-        }
     }
 
     deinit {
@@ -91,7 +77,19 @@ final class TimePitchUnit: StretchUnit {
         output.unsafeMutablePointer.deallocate()
     }
 
-    var queuedFrames: Int { (input.count - inputStart) / channels }
+    private var unpulledFrames: Int { (input.count - inputStart) / channels }
+
+    // One pull per block of output, the first at the block's own size whatever the rate: so the output
+    // made but not yet returned is known exactly. `queuedFrames` counts it as input, less what the
+    // first pull took beyond a block's share, so the caller's totals stay whole.
+    // Above 3x the unit caps a pull at 3 blocks of input and pulls the rest of a block's input
+    // separately, so blocks made are counted by input pulled rather than by pull.
+    private var primed = false, blocksMade = 0.0, returned = 0
+    private var held: Int { primed ? Int(blocksMade.rounded()) * block - returned : 0 }
+
+    var queuedFrames: Int {
+        !primed ? unpulledFrames : unpulledFrames + block + Int((Double(held - block) * rate).rounded())
+    }
 
     func append(_ samples: [Float]) {
         // Drop the consumed head only once it is the bigger half, so each sample moves O(1) times.
@@ -106,7 +104,14 @@ final class TimePitchUnit: StretchUnit {
     }
 
     func render(_ frames: Int) -> [Float] {
-        [Float](unsafeUninitializedCapacity: frames * channels) { buffer, count in
+        // A block ahead at this rate, the first pull a block at 1x, and a frame of rounding each.
+        let reserve = Int((Double(block + 1) * (rate + 1)).rounded(.up))
+        return flush(min(frames, held + max(Int(Double(unpulledFrames - reserve) / rate), 0)))
+    }
+
+    func flush(_ frames: Int) -> [Float] {
+        returned += frames
+        return [Float](unsafeUninitializedCapacity: frames * channels) { buffer, count in
             var done = 0
             while done < frames {
                 let slice = min(frames - done, Self.maximumFrames)
@@ -133,7 +138,14 @@ final class TimePitchUnit: StretchUnit {
 
     private func pull(_ frames: Int, into data: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
         let buffers = UnsafeMutableAudioBufferListPointer(data)
-        let available = min(frames, queuedFrames)
+        if primed {
+            blocksMade += Double(frames) / (Double(block) * rate)
+        } else {
+            block = frames
+            blocksMade = 1
+            primed = true
+        }
+        let available = min(frames, unpulledFrames)
         input.withUnsafeBufferPointer { samples in
             for channel in 0..<channels {
                 let target = buffers[channel].mData!.assumingMemoryBound(to: Float.self)

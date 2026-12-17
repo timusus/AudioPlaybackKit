@@ -20,12 +20,29 @@ final class TimePitchUnitTests: XCTestCase {
         var output: [Float] = []
         for start in stride(from: 0, to: samples.count, by: chunk * 2) {
             unit.append(Array(samples[start..<min(start + chunk * 2, samples.count)]))
-            output += unit.render(Int((Double(unit.queuedFrames) - 1) / rate))
+            output += unit.flush(Int(Double(chunk) / rate))
         }
         return output
     }
 
-    // AUNewTimePitch's output differs between OS releases, so the copy path is checked against a
+    /// A tone of constant level never dips while it plays, so a dip is the unit reading silence past the queue.
+    func testRenderNeverReadsSilenceMidStream() {
+        let format = PCMFormat(sampleRate: 44100, channelCount: 1)
+        for rate in [0.75, 1.5, 2.0, 3.0] {
+            let unit = TimePitchUnit(format: format)
+            unit.rate = rate
+            var output: [Float] = []
+            for _ in 0..<40 {
+                unit.append([Float](repeating: 0.5, count: 1103))
+                output += unit.render(Int((Double(unit.queuedFrames) - 1) / rate))
+            }
+            let settled = output.dropFirst(unit.lag(rate) + 2048)
+            XCTAssertGreaterThan(settled.count, 10000, "rate \(rate)")
+            XCTAssertGreaterThan(settled.min()!, 0.4, "rate \(rate)")
+        }
+    }
+
+    // The unit's output differs between OS releases, so the copy path is checked against a
     // plain per-sample reference around the same unit in this process rather than a pinned hash.
     func testStretchedOutputMatchesAPerSampleReference() {
         let samples = Self.fixture(seconds: 5)
@@ -41,11 +58,11 @@ final class TimePitchUnitTests: XCTestCase {
     }
 }
 
-/// The same AUNewTimePitch setup as `TimePitchUnit`, copying one sample at a time through an array queue.
+/// The same ipto setup as `TimePitchUnit`, copying one sample at a time through an array queue.
 private final class ReferenceTimePitch: StretchUnit {
-    func lag(_ rate: Double) -> Int { 2048 + Int((2048 / rate).rounded()) }
+    func lag(_: Double) -> Int { 0 }
     var rate: Double = 1 {
-        didSet { AudioUnitSetParameter(unit, kNewTimePitchParam_Rate, kAudioUnitScope_Global, 0, AudioUnitParameterValue(rate), 0) }
+        didSet { AudioUnitSetParameter(unit, kTimePitchParam_Rate, kAudioUnitScope_Global, 0, AudioUnitParameterValue(rate), 0) }
     }
 
     private let channels: Int
@@ -57,7 +74,7 @@ private final class ReferenceTimePitch: StretchUnit {
     init(format: PCMFormat) {
         channels = format.channelCount
         var description = AudioComponentDescription(
-            componentType: kAudioUnitType_FormatConverter, componentSubType: kAudioUnitSubType_NewTimePitch,
+            componentType: kAudioUnitType_FormatConverter, componentSubType: kAudioUnitSubType_AUiPodTimeOther,
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0
         )
         var instance: AudioUnit?
@@ -80,7 +97,6 @@ private final class ReferenceTimePitch: StretchUnit {
         AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
                              &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size))
         AudioUnitInitialize(unit)
-        AudioUnitSetParameter(unit, kNewTimePitchParam_EnableTransientPreservation, kAudioUnitScope_Global, 0, 0, 0)
     }
 
     deinit {
@@ -92,7 +108,9 @@ private final class ReferenceTimePitch: StretchUnit {
 
     func append(_ samples: [Float]) { input += samples }
 
-    func render(_ frames: Int) -> [Float] {
+    func render(_ frames: Int) -> [Float] { flush(frames) }
+
+    func flush(_ frames: Int) -> [Float] {
         var samples: [Float] = []
         var left = frames
         while left > 0 {

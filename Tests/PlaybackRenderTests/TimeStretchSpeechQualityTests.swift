@@ -5,19 +5,19 @@ import PlaybackDecode
 import XCTest
 
 /// Speech through `TimeStretch` at podcast speeds, scored by STOI against the source through the ideal
-/// time map, and counted for samples over the -1 dBFS ceiling the app's limiter leaves before the stretch.
-/// `STRETCH_QUALITY=1` prints the comparison table (units, settings, ffmpeg `atempo`, Rubber Band) the
-/// choice of unit rests on (ADR-0030).
+/// time map, by its spectrum's distance from the source's, and counted for samples over the -1 dBFS
+/// ceiling the app's limiter leaves before the stretch. `STRETCH_QUALITY=1` prints the comparison
+/// table (the unit, ffmpeg `atempo`, Rubber Band) the choice of unit rests on (ADR-0030).
 final class TimeStretchSpeechQualityTests: XCTestCase {
     /// 10 s of a public-domain LibriVox reading (The Art of War, chapter 1), 96 kbps mono MP3.
     private static let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("Speech/speech.mp3")
     private static let ceiling = Float(pow(10, -1.0 / 20))
-    private static let sampleRate = 44100.0
+    static let sampleRate = 44100.0
     private static let rates = [1.25, 1.5, 2]
 
     /// The fixture scaled so its peak sits at the ceiling, as a limiter before the stretch leaves it.
-    private static func speech() throws -> [Float] {
+    static func speech() throws -> [Float] {
         try XCTSkipUnless(FFmpegStreamDecoder.isAvailable)
         let decoder = FFmpegStreamDecoder(reader: try FileByteReader(url: fixture))
         _ = try decoder.open()
@@ -30,9 +30,9 @@ final class TimeStretchSpeechQualityTests: XCTestCase {
     }
 
     /// Through `TimeStretch` and its limiter in tenth-of-a-second chunks, as the feeder drives it.
-    private static func stretched(_ samples: [Float], rate: Double, algorithm: TimePitchUnit.Algorithm) -> [Float] {
+    static func stretched(_ samples: [Float], rate: Double) -> [Float] {
         let format = PCMFormat(sampleRate: sampleRate, channelCount: 1)
-        var stretch = TimeStretch { PeakLimitedUnit(TimePitchUnit(format: $0, algorithm: algorithm), format: $0) }
+        var stretch = TimeStretch()
         var output: [Float] = []
         for start in stride(from: 0, to: samples.count, by: 4410) {
             let slice = Array(samples[start..<min(start + 4410, samples.count)])
@@ -42,33 +42,40 @@ final class TimeStretchSpeechQualityTests: XCTestCase {
         return output + stretch.finish().flatMap(\.samples)
     }
 
-    /// Straight through the unit in 512-frame renders: `ipto` makes its output in 512-frame blocks and
-    /// pulls a whole block's input at once, so `TimeStretch`'s renders of any length make it read past
-    /// the queue (silence) mid-stream.
-    private static func blockRendered(_ samples: [Float], rate: Double, algorithm: TimePitchUnit.Algorithm) -> [Float] {
-        let unit = TimePitchUnit(format: PCMFormat(sampleRate: sampleRate, channelCount: 1), algorithm: algorithm)
-        unit.rate = rate
-        unit.append(samples + [Float](repeating: 0, count: Int(sampleRate)))
-        var output: [Float] = []
-        while Double(unit.queuedFrames) > 512 * rate + 1 {
-            output += unit.render(512)
-        }
-        return Array(output.prefix(Int(Double(samples.count) / rate)))
-    }
-
     private static func overCeiling(_ samples: [Float]) -> Int {
         samples.count { abs($0) > ceiling }
     }
 
-    /// With transient preservation on, the default, the unit scored .909/.836/.729 at 1.25/1.5/2x;
-    /// Rubber Band R3 scores .932/.902/.847.
+    /// Rubber Band R3 scores .932/.902/.847 at 1.25/1.5/2x.
     func testSpeechKeepsItsEnvelopesAtEveryPodcastSpeed() throws {
         let source = try Self.speech()
         let source10k = SpeechIntelligibility.resample(source, from: Self.sampleRate)
         for rate in Self.rates {
-            let output = Self.stretched(source, rate: rate, algorithm: .spectral)
+            let output = Self.stretched(source, rate: rate)
             let score = SpeechIntelligibility.score(reference: source10k, processed: SpeechIntelligibility.resample(output, from: Self.sampleRate), rate: rate)
             XCTAssertGreaterThan(score, 0.85, "rate \(rate)")
+        }
+    }
+
+    /// Mean dB distance of the log spectrum from the source's, level removed. Measured on this fixture:
+    /// AUNewTimePitch 3.09/3.77 at 1.5/2x, ipto 2.52/2.73; the limits sit between, nearer ipto.
+    func testStretchedSpeechKeepsTheSourcesSpectrum() throws {
+        let source = try Self.speech()
+        for (rate, limit) in [(1.5, 2.8), (2.0, 3.2)] {
+            let output = Self.stretched(source, rate: rate)
+            let distance = SpectralColoration.distance(source: source, output: output, rate: rate, sampleRate: Self.sampleRate)
+            XCTAssertLessThan(distance, limit, "rate \(rate)")
+        }
+    }
+
+    /// Measured: AUNewTimePitch lost 1.3/1.8 dB at 1.5/2x, ipto gains under 0.2.
+    func testStretchedSpeechKeepsItsLevel() throws {
+        let source = try Self.speech()
+        func rms(_ samples: [Float]) -> Double { sqrt(samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(samples.count)) }
+        for rate in [1.5, 2.0] {
+            let output = Self.stretched(source, rate: rate)
+            let change = 20 * log10(rms(output) / rms(Array(source.prefix(Int(Double(output.count) * rate)))))
+            XCTAssertEqual(change, 0, accuracy: 0.5, "rate \(rate)")
         }
     }
 
@@ -77,7 +84,7 @@ final class TimeStretchSpeechQualityTests: XCTestCase {
     func testStretchedLoudSpeechStaysUnderTheCeiling() throws {
         let loud = try Self.speech().map { min(max($0 * 4, -Self.ceiling), Self.ceiling) }
         for rate in [0.75] + Self.rates + [3] {
-            let output = Self.stretched(loud, rate: rate, algorithm: .spectral)
+            let output = Self.stretched(loud, rate: rate)
             XCTAssertEqual(Self.overCeiling(output), 0, "rate \(rate)")
         }
     }
@@ -92,30 +99,12 @@ final class TimeStretchSpeechQualityTests: XCTestCase {
         let input = directory.appendingPathComponent("speech.wav")
         try Self.write(source, to: input)
 
-        let spectral = TimePitchUnit.Algorithm.spectral
-        let ipto = TimePitchUnit.Algorithm(subtype: kAudioUnitSubType_AUiPodTimeOther)
-        func nutp(_ parameters: [AudioUnitParameterID: AudioUnitParameterValue]) -> TimePitchUnit.Algorithm {
-            TimePitchUnit.Algorithm(subtype: kAudioUnitSubType_NewTimePitch, parameters: parameters)
-        }
-        let candidates: [(String, TimePitchUnit.Algorithm)] = [
-            ("nutp default (smoothness 8, coherence on, transients on)", spectral),
-            ("nutp smoothness 3", nutp([kNewTimePitchParam_Smoothness: 3])),
-            ("nutp smoothness 4", nutp([kNewTimePitchParam_Smoothness: 4])),
-            ("nutp smoothness 16", nutp([kNewTimePitchParam_Smoothness: 16])),
-            ("nutp smoothness 32", nutp([kNewTimePitchParam_Smoothness: 32])),
-            ("nutp coherence off", nutp([kNewTimePitchParam_EnableSpectralCoherence: 0])),
-            ("nutp transients off", nutp([kNewTimePitchParam_EnableTransientPreservation: 0])),
-            ("nutp transients off, smoothness 4", nutp([kNewTimePitchParam_EnableTransientPreservation: 0, kNewTimePitchParam_Smoothness: 4])),
-            ("nutp transients off, smoothness 16", nutp([kNewTimePitchParam_EnableTransientPreservation: 0, kNewTimePitchParam_Smoothness: 16])),
-            ("ipto", ipto),
-        ]
         var lines = ["| stretch | rate | STOI vs source | STOI vs Rubber Band | over -1 dBFS | peak dBFS | length |", "|---|---|---|---|---|---|---|"]
         for rate in Self.rates {
             let rubberband = try Self.external("rubberband", ["-q", "-3", "-T", "\(rate)", input.path, "%@"], in: directory)
             let atempo = try Self.external("ffmpeg", ["-y", "-loglevel", "error", "-i", input.path, "-af", "atempo=\(rate)", "%@"], in: directory)
             let rubberband10k = rubberband.map { SpeechIntelligibility.resample($0, from: Self.sampleRate) }
-            var rows: [(String, [Float])] = candidates.map { ($0.0, Self.stretched(source, rate: rate, algorithm: $0.1)) }
-            rows.append(("ipto in 512-frame blocks, outside TimeStretch", Self.blockRendered(source, rate: rate, algorithm: ipto)))
+            var rows: [(String, [Float])] = [("ipto", Self.stretched(source, rate: rate))]
             if let rubberband { rows.append(("Rubber Band R3", rubberband)) }
             if let atempo { rows.append(("ffmpeg atempo", atempo)) }
             for (name, output) in rows {

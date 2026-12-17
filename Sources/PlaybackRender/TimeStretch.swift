@@ -3,9 +3,9 @@ import Foundation
 /// Applies speed to tagged chunks after the processors, so the output always plays at rate 1
 /// (ADR-0030). At rate 1 with nothing held, chunks pass through untouched.
 ///
-/// The unit pulls exactly rate input frames per output frame, so each render takes all the input it
-/// can but the fraction of a frame left over. Its lag is cut from the start and rendered out at the
-/// end, so the output lines up with the media and holds all of it. Each tag's frames wait here until
+/// The unit pulls rate input frames per output frame, and works in blocks, so each render takes the
+/// input it can without reading past the queue and leaves the rest queued. Its lag is cut from the
+/// start and rendered out at the end, so the output lines up with the media and holds all of it. Each tag's frames wait here until
 /// their audio has come out, then take a share of it in proportion to their length, which the map
 /// records per segment.
 struct TimeStretch {
@@ -98,7 +98,7 @@ struct TimeStretch {
     /// Renders what the unit holds, at the end of upstream, before a format change or at rate 1.
     mutating func finish() -> [Chunk] {
         guard let unit else { return [] }
-        let samples = render(frames: Int((Double(unit.queuedFrames) / unit.rate).rounded(.up)) + unit.lag(unit.rate))
+        let samples = render(frames: Int((Double(unit.queuedFrames) / unit.rate).rounded(.up)) + unit.lag(unit.rate), flushing: true)
         let chunk = take(consumed: pendingFrames, samples: samples)
         reset()
         return chunk.map { [$0] } ?? []
@@ -112,9 +112,9 @@ struct TimeStretch {
         pendingFrames = 0
     }
 
-    private mutating func render(frames: Int) -> [Float] {
+    private mutating func render(frames: Int, flushing: Bool = false) -> [Float] {
         guard let unit, let format else { return [] }
-        let samples = unit.render(max(frames, 0))
+        let samples = flushing ? unit.flush(max(frames, 0)) : unit.render(max(frames, 0))
         let cut = min(lead, samples.count / format.channelCount)
         lead -= cut
         return Array(samples.dropFirst(cut * format.channelCount))
