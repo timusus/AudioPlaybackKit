@@ -55,6 +55,49 @@ final class TimeStretchTests: XCTestCase {
         }
     }
 
+    /// Streams 4410-frame chunks of a constant, ten per segment, at each segment's rate; `empty` sends a
+    /// zero-frame chunk at the rate first, as the feeder does when the rate changes between chunks.
+    private func streamAcrossRateChanges(_ segments: [(rate: Double, empty: Bool)]) -> (output: [Float], spans: [TimeStretch.Span], expected: Double) {
+        var stretch = TimeStretch()
+        var chunks: [TimeStretch.Chunk] = []
+        var start: Int64 = 0, expected = 0.0
+        for (rate, empty) in segments {
+            if empty {
+                chunks += stretch.process(TaggedChunk(samples: [], format: mono, tags: [SegmentTag(item: 1, mediaStartFrame: start, frameCount: 0)]), rate: rate)
+            }
+            for _ in 0..<10 {
+                let tag = SegmentTag(item: 1, mediaStartFrame: start, frameCount: 4410)
+                chunks += stretch.process(TaggedChunk(samples: [Float](repeating: 0.5, count: 4410), format: mono, tags: [tag]), rate: rate)
+                start += 4410
+                expected += 4410 / rate
+            }
+        }
+        chunks += stretch.finish()
+        return (chunks.flatMap(\.samples), chunks.flatMap(\.spans), expected)
+    }
+
+    func testARateChangeKeepsTheTotalTheMediaAndTheLevel() {
+        let scenarios: [[(rate: Double, empty: Bool)]] = [
+            [(1.5, false), (3, false)], [(3, false), (1.5, false)], [(4, false), (0.25, false)],
+            [(1.5, false), (1, true), (1.5, false)], [(1.5, false), (1, false), (1.5, false)],
+        ]
+        for (index, segments) in scenarios.enumerated() {
+            let (output, spans, expected) = streamAcrossRateChanges(segments)
+            XCTAssertEqual(Double(output.count), expected, accuracy: 8, "scenario \(index)")
+            // Each span carries on from the media the one before ended at, so the position never jumps.
+            var next: Int64 = 0
+            for span in spans where span.tag.frameCount > 0 {
+                XCTAssertEqual(span.tag.mediaStartFrame, next, "scenario \(index)")
+                next = span.tag.mediaStartFrame + span.tag.frameCount
+            }
+            XCTAssertEqual(next, Int64(44100 * segments.count), "scenario \(index)")
+            let low = output.indices.filter { $0 > 6000 && $0 < output.count - 6000 && output[$0] < 0.4 }
+            // The new unit fades in as after a seek: up to a block (measured 222-471 frames), nothing longer.
+            XCTAssertLessThanOrEqual(low.count, 512, "scenario \(index)")
+            XCTAssertLessThanOrEqual((low.last ?? 0) - (low.first ?? 0), 512, "scenario \(index)")
+        }
+    }
+
     /// The unit lags by about 93 ms at 1x and reports none; uncut, a tone heard from 0.5 s at 1.5x
     /// would start 80 ms late and its last 80 ms would never come out.
     func testTheOutputLinesUpWithTheMedia() {

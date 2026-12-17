@@ -64,10 +64,13 @@ struct TimeStretch {
     mutating func process(_ chunk: TaggedChunk, rate: Double) -> [Chunk] {
         self.rate = rate
         var chunks: [Chunk] = []
-        // The unit holds under a frame of input, so rate 1 ends the stretch at once.
-        if chunk.frameCount > 0, unit != nil, chunk.format != format || rate == 1 {
+        // The unit holds under a frame of input, so rate 1 ends the stretch at once. A change of rate
+        // ends it too, as output already made or held stands for input at the rate it was made at.
+        if chunk.frameCount > 0, let unit, chunk.format != format || rate == 1 || rate != unit.rate {
             chunks += finish()
         }
+        // An empty chunk carries no audio to stretch at its rate, so the unit keeps the one it has.
+        let rate = unit.map { chunk.frameCount == 0 ? $0.rate : rate } ?? rate
         if unit == nil, rate == 1 || chunk.frameCount == 0 {
             let spans = chunk.tags.map { Span(tag: $0, format: chunk.decodedFormat, outputFrames: $0.frameCount) }
             return chunks + [Chunk(samples: chunk.samples, format: chunk.format, spans: spans)]
