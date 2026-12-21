@@ -45,7 +45,7 @@ extension GrowingFileDownload {
         current?.totalLength = total
         lastKnownTotalLength = total
         promoteIfWhole()
-        recordIdentity(response)
+        recordIdentity(response, statedTotal: total)
         if finalURL == nil { finalURL = response.url }
         recordResponse(tx, status: status, now: now)
         effects.append(.emit(.transaction(base: tx.base, generation: tx.generation, seekGeneration: tx.seekGeneration, httpStatus: status)))
@@ -95,7 +95,11 @@ extension GrowingFileDownload {
         // and frontier stand; a 206 continues the body the identity already names.
         if tx.totalLength == nil { current?.totalLength = range?.total ?? (status == 206 ? nil : wholeLength) }
         lastKnownTotalLength = current?.totalLength
-        if status != 206 { recordIdentity(response) }
+        if status != 206 {
+            recordIdentity(response, statedTotal: wholeLength)
+        } else {
+            file.observed(entityTag: response.entityTag, lastModified: response.lastModified)
+        }
         if let total = current?.totalLength { effects.append(.makeRoom(bytes: total - resumeAt)) }
         if finalURL == nil { finalURL = response.url }
         recordResponse(tx, status: status, now: now)
@@ -182,7 +186,7 @@ extension GrowingFileDownload {
         if let total { lastKnownTotalLength = total }
         if let total { effects.append(.makeRoom(bytes: total - accepted.base)) }
         current?.entityTag = strongTag
-        recordIdentity(response)
+        recordIdentity(response, statedTotal: total)
         file.entityTag = file.entityTag ?? strongTag
         if finalURL == nil { finalURL = response.url }
         recordResponse(accepted, status: response.status, now: now)
@@ -207,12 +211,11 @@ extension GrowingFileDownload {
     }
 
     /// An accepted response whose body starts the generation's bytes: the identity the snapshot gives.
-    private mutating func recordIdentity(_ response: Response) {
+    private mutating func recordIdentity(_ response: Response, statedTotal: Int64?) {
         responseEntityTag = response.entityTag
         responseLastModified = response.lastModified
         file.accepted(
-            generation: generation,
-            .init(entityTag: response.entityTag, lastModified: response.lastModified, totalLength: lastKnownTotalLength)
+            generation: generation, entityTag: response.entityTag, lastModified: response.lastModified, totalLength: statedTotal
         )
     }
 

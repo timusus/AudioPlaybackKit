@@ -129,7 +129,7 @@ struct GrowingFileDownload {
             readWaitingSince: readWaitingSince,
             entityTag: responseEntityTag,
             lastModified: responseLastModified,
-            headEnd: file.headEnd(generation: generation, totalLength: totalLength)
+            headEnd: file.headEnd(generation: generation)
         )
     }
 

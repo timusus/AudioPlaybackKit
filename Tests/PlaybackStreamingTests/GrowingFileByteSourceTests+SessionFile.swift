@@ -37,21 +37,37 @@ extension GrowingFileByteSourceTests {
         XCTAssertNotNil(GrowingFileStore(directory: directory).completedFile(for: server.url))
     }
 
-    func testTheBytesBelowHeadEndAreTheBodysEvenWhenTheReaderIsElsewhere() throws {
-        let body = makeBody(256 * 1024)
+    /// The first request is held after 20000 bytes; a read at 200 KiB opens a second transaction
+    /// into the hole, answered under `etags[1]`. Returns the snapshot once that read is served.
+    private func headAcrossAHole(etags: [String], body: Data) throws -> (GrowingFileSnapshot, GrowingFileByteSource) {
         let server = try startServer(body: body)
-        server.etags = ["\"v1\""]
+        server.etags = etags
+        server.heldBodyAfterBytesForRangeStartingAt = [0: 20000]
         let source = makeSource(server.url, clock: ManualGrowingFileClock())
         XCTAssertEqual(try read(source, 1000), body[0..<1000])
         try source.seek(to: 200 * 1024)
         XCTAssertEqual(try read(source, 1000), body[(200 * 1024)..<(200 * 1024 + 1000)])
-        XCTAssertTrue(waitUntil { source.snapshot.headEnd >= 1000 }, "the head was never reported")
-        let snapshot = source.snapshot
+        return (source.snapshot, source)
+    }
+
+    func testTheBytesBelowHeadEndAreTheBodysAcrossARealHole() throws {
+        let body = makeBody(256 * 1024)
+        let (snapshot, source) = try headAcrossAHole(etags: ["W/\"a\""], body: body)
+        defer { source.cancel() }
+        XCTAssertEqual(snapshot.transactionGeneration, 2)
+        XCTAssertEqual(snapshot.base, 200 * 1024)
+        XCTAssertGreaterThan(snapshot.headEnd, 0)
+        XCTAssertLessThan(snapshot.headEnd, snapshot.base)
         let file = try FileHandle(forReadingFrom: XCTUnwrap(snapshot.fileURL))
         defer { try? file.close() }
-        let head = try XCTUnwrap(file.read(upToCount: Int(snapshot.headEnd)))
-        XCTAssertEqual(head, body[0..<Int(snapshot.headEnd)])
-        source.cancel()
+        XCTAssertEqual(try file.read(upToCount: Int(snapshot.headEnd)), body[0..<Int(snapshot.headEnd)])
+    }
+
+    func testAWeakTagThatChangesAcrossARealHoleReportsNoHead() throws {
+        let (snapshot, source) = try headAcrossAHole(etags: ["W/\"a\"", "W/\"b\""], body: makeBody(256 * 1024))
+        defer { source.cancel() }
+        XCTAssertEqual(snapshot.transactionGeneration, 2)
+        XCTAssertEqual(snapshot.headEnd, 0)
     }
 
     func testAChangedETagOnALaterTransactionDiscardsTheFile() throws {

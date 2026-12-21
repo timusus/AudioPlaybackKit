@@ -41,10 +41,11 @@ public struct GrowingFileSnapshot: Equatable, Sendable {
     public var entityTag: String?
     /// The same response's `Last-Modified`, verbatim, on the same terms as ``entityTag``.
     public var lastModified: String?
-    /// One past the last byte of the run on disk from byte 0 in ``fileURL``, when that run belongs to
-    /// the same body as this ``transactionGeneration`` (same `ETag` and `Last-Modified` since byte 0
-    /// was written, or no validators and the same total); otherwise 0. Bytes in `[0, headEnd)` may be
-    /// read even when the reader's `[base, frontier)` is elsewhere. Stays 0 once the identity changed.
+    /// One past the last byte of the run on disk from byte 0 in ``fileURL``, when that run is the same
+    /// body as this ``transactionGeneration``'s as far as the validators and total show (a host can
+    /// change bytes and keep both); otherwise 0. No accepted response since the file's first byte
+    /// differed in `ETag` or `Last-Modified`, and with neither, the total stated matches. Stays 0
+    /// once one differed, until the file is deleted. `[0, headEnd)` may be read wherever the reader is.
     public var headEnd: Int64
 
     public init(

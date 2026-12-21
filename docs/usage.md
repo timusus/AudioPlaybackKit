@@ -235,7 +235,8 @@ case .internal: report(error)
 `source.snapshot` is readable from any thread: `base`, `frontier`, `totalLength`, `isComplete`,
 `downloadBytesPerSecond`, `fileURL`; `base` and `frontier` are the range on disk the reader is in,
 and `isComplete` says it reaches the end. `headEnd` is one past the run on disk from byte 0 when it
-belongs to the same body as the current `transactionGeneration` (same validators since byte 0 was written), else 0.
+is the same body as the current `transactionGeneration`'s as far as the validators and total show (no response
+since the file's first byte differed in `ETag` or `Last-Modified`), else 0.
 `readWaitingSince` is the source clock's time the decoder's read
 parked for bytes (nil when none waits), and `now - readWaitingSince` is the stall. `onEvent` delivers changes without polling: `.readWaiting(since:)` when the decoder's read parks for bytes and `.readResumed` when it ends (once per stall, on the decoder's thread outside the source's lock), `.transaction` when a
 response is accepted, `.download` at most once a second, `.seekLanded` when a seek was served from the

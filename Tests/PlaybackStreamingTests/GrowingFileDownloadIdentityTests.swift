@@ -193,6 +193,69 @@ extension GrowingFileDownloadTests {
         #expect(headEnd(h) == 0)
     }
 
+    @Test("runs written under other identities than the file's first never merge into a head")
+    func laterRunsOfOtherBodiesDoNotMakeAHead() throws {
+        let h = try Self.headThenHole(etag: "W/\"a\"", lastModified: nil)
+        h.respond(206, range: "bytes 50000-199999/200000", etag: "W/\"b\"")
+        #expect(h.respond(206, range: "bytes 50000-199999/200000", etag: "W/\"b\""), "the file was discarded for the total")
+        h.body(1000)
+        h.read(1000)
+        h.end(error: -1005)
+        try h.machine.seek(to: 0)
+        h.clock.advance(by: 0.1)
+        h.read()
+        #expect(h.respond(206, range: "bytes 0-50999/200000", etag: "W/\"c\""))
+        h.body(50000)
+        h.body(1000)
+        #expect(headEnd(h) == 0)
+    }
+
+    @Test("a restart that states no total proves nothing for a head without validators")
+    func aRestartWithoutATotalProvesNothing() throws {
+        let h = try Self.headThenHole(etag: nil, lastModified: nil)
+        #expect(h.respond(206, range: "bytes 50000-99999/*"))
+        #expect(headEnd(h) == 0)
+
+        let whole = try Self.headThenHole(etag: nil, lastModified: nil)
+        whole.respond(200)
+        #expect(headEnd(whole) == 0)
+    }
+
+    @Test("a resume answered 206 under another tag or date, or none, ends the head")
+    func aResumeUnderAnotherIdentityEndsTheHead() throws {
+        let answers: [(String?, String?)] = [
+            ("W/\"b\"", nil), ("W/\"a\"", Self.secondDate), (nil, nil),
+        ]
+        for (etag, lastModified) in answers {
+            let h = Harness()
+            h.read()
+            h.respond(206, range: "bytes 0-99999/100000", etag: "W/\"a\"")
+            h.body(100)
+            h.read(100)
+            h.end(error: -1005)
+            h.clock.advance(by: 0.1)
+            #expect(h.respond(206, range: "bytes 0-99999/100000", etag: etag, lastModified: lastModified), "the resume is accepted")
+            Self.expectIdentity(h, generation: 1, etag: "W/\"a\"", lastModified: nil)
+            h.body(5000)
+            h.end(error: -1005)
+            try h.machine.seek(to: 50000)
+            h.clock.advance(by: 0.3)
+            h.read()
+            h.respond(206, range: "bytes 50000-99999/100000", etag: "W/\"a\"")
+            #expect(headEnd(h) == 0, "\(etag ?? "-") \(lastModified ?? "-")")
+        }
+    }
+
+    @Test("a host with a strong tag, a date or only a total keeps its head across a hole")
+    func anOrdinaryHostKeepsItsHead() throws {
+        let hosts: [(String?, String?)] = [("\"v1\"", nil), (nil, Self.firstDate), (nil, nil)]
+        for (etag, lastModified) in hosts {
+            let h = try Self.headThenHole(etag: etag, lastModified: lastModified)
+            h.respond(206, range: "bytes 50000-99999/100000", etag: etag, lastModified: lastModified)
+            #expect(headEnd(h) == 100, "\(etag ?? "-") \(lastModified ?? "-")")
+        }
+    }
+
     /// A whole body from byte 0 is a new response's bytes, compared at the overlap; its base and
     /// frontier stand, so the generation does too.
     @Test("a resume answered with a whole body takes its identity; one answered 206 keeps the first")

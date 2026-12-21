@@ -26,39 +26,43 @@ extension GrowingFileDownload {
             var totalLength: Int64?
         }
 
-        /// The generation whose response was accepted last, and that response's identity.
+        /// The generation whose response was accepted last, and that response's identity; its
+        /// `totalLength` is what that response itself stated.
         private var acceptedGeneration: Int?
         private var latest: ResponseIdentity?
-        /// The identity in force when byte 0 was written, and whether a later generation's differed.
-        private var head: ResponseIdentity?
-        private var headChanged = false
+        /// The identity in force when the file's first byte was recorded, and whether any accepted
+        /// response since differed. Only deleting the file clears either.
+        private var first: ResponseIdentity?
+        private var identityChanged = false
 
         init(unknownLengthWindow: Int64) {
             self.unknownLengthWindow = unknownLengthWindow
         }
 
         mutating func record(_ range: Range<Int64>) {
-            if range.lowerBound == 0, ranges.run(containing: 0) == nil {
-                head = latest
-                headChanged = false
-            }
+            if first == nil { first = latest }
             ranges.insert(range)
         }
 
-        /// A response was accepted for `generation`: a body that may not be the one the head came from.
-        mutating func accepted(generation: Int, _ identity: ResponseIdentity) {
+        /// A response was accepted for `generation`, stating `totalLength`.
+        mutating func accepted(generation: Int, entityTag: String?, lastModified: String?, totalLength: Int64?) {
             acceptedGeneration = generation
-            latest = identity
-            if let head, head.entityTag != identity.entityTag || head.lastModified != identity.lastModified {
-                headChanged = true
-            }
+            latest = ResponseIdentity(entityTag: entityTag, lastModified: lastModified, totalLength: totalLength)
+            observed(entityTag: entityTag, lastModified: lastModified)
         }
 
-        /// One past the run from byte 0 when it belongs to the body `generation` carries, else 0.
-        func headEnd(generation: Int, totalLength: Int64?) -> Int64 {
-            guard exists, let run = ranges.run(containing: 0), let head, !headChanged, acceptedGeneration == generation else { return 0 }
-            let proven = head.entityTag != nil || head.lastModified != nil
-                || (head.totalLength != nil && head.totalLength == totalLength)
+        /// A response accepted inside a generation (a resume's `206`) whose validators may differ from the file's first.
+        mutating func observed(entityTag: String?, lastModified: String?) {
+            if let first, first.entityTag != entityTag || first.lastModified != lastModified { identityChanged = true }
+        }
+
+        /// One past the run from byte 0 when the validators and total show it to be the body of
+        /// `generation`, else 0. A host can change bytes and keep both.
+        func headEnd(generation: Int) -> Int64 {
+            guard exists, let run = ranges.run(containing: 0), let first, !identityChanged, acceptedGeneration == generation,
+                  let latest else { return 0 }
+            let proven = first.entityTag != nil || first.lastModified != nil
+                || (first.totalLength != nil && first.totalLength == latest.totalLength)
             return proven ? run.upperBound : 0
         }
 
