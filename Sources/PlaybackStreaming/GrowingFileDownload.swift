@@ -128,7 +128,8 @@ struct GrowingFileDownload {
             downloadBytesPerSecond: downloadBytesPerSecond(now: now),
             readWaitingSince: readWaitingSince,
             entityTag: responseEntityTag,
-            lastModified: responseLastModified
+            lastModified: responseLastModified,
+            headEnd: file.headEnd(generation: generation, totalLength: totalLength)
         )
     }
 

@@ -19,12 +19,47 @@ extension GrowingFileDownload {
         /// The first strong ETag a response gave; a later transaction's that differs is a changed resource.
         var entityTag: String?
 
+        /// What an accepted response says about the body behind it.
+        struct ResponseIdentity: Equatable {
+            var entityTag: String?
+            var lastModified: String?
+            var totalLength: Int64?
+        }
+
+        /// The generation whose response was accepted last, and that response's identity.
+        private var acceptedGeneration: Int?
+        private var latest: ResponseIdentity?
+        /// The identity in force when byte 0 was written, and whether a later generation's differed.
+        private var head: ResponseIdentity?
+        private var headChanged = false
+
         init(unknownLengthWindow: Int64) {
             self.unknownLengthWindow = unknownLengthWindow
         }
 
         mutating func record(_ range: Range<Int64>) {
+            if range.lowerBound == 0, ranges.run(containing: 0) == nil {
+                head = latest
+                headChanged = false
+            }
             ranges.insert(range)
+        }
+
+        /// A response was accepted for `generation`: a body that may not be the one the head came from.
+        mutating func accepted(generation: Int, _ identity: ResponseIdentity) {
+            acceptedGeneration = generation
+            latest = identity
+            if let head, head.entityTag != identity.entityTag || head.lastModified != identity.lastModified {
+                headChanged = true
+            }
+        }
+
+        /// One past the run from byte 0 when it belongs to the body `generation` carries, else 0.
+        func headEnd(generation: Int, totalLength: Int64?) -> Int64 {
+            guard exists, let run = ranges.run(containing: 0), let head, !headChanged, acceptedGeneration == generation else { return 0 }
+            let proven = head.entityTag != nil || head.lastModified != nil
+                || (head.totalLength != nil && head.totalLength == totalLength)
+            return proven ? run.upperBound : 0
         }
 
         /// `[0, total)` is on disk and the file is not yet the cache's.

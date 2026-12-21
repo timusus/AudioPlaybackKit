@@ -83,6 +83,116 @@ extension GrowingFileDownloadTests {
         Self.expectIdentity(h, generation: 3, etag: "\"v2\"", lastModified: Self.secondDate)
     }
 
+    // MARK: headEnd
+
+    private func headEnd(_ h: Harness) -> Int64 {
+        h.machine.snapshot(fileURL: nil, now: h.now).headEnd
+    }
+
+    /// Generation 1 wrote `[0, 100)` under `range`, then dropped; the decoder seeks to `position`.
+    private static func headThenHole(
+        range: String = "bytes 0-99999/100000", etag: String? = "\"v1\"", lastModified: String? = firstDate, at position: Int64 = 50000
+    ) throws -> Harness {
+        let h = Harness()
+        h.read()
+        h.respond(206, range: range, etag: etag, lastModified: lastModified)
+        h.body(100)
+        h.read(100)
+        h.end(error: -1005)
+        try h.machine.seek(to: position)
+        h.clock.advance(by: 0.1)
+        return h
+    }
+
+    @Test("a hole after a skipped tag reports the first run's end once the restart is answered")
+    func aHoleKeepsTheHead() throws {
+        let h = try Self.headThenHole()
+        #expect(headEnd(h) == 0, "the restart's response is not accepted yet")
+        #expect(h.respond(206, range: "bytes 50000-99999/100000", etag: "\"v1\"", lastModified: Self.firstDate))
+        #expect(headEnd(h) == 100)
+    }
+
+    @Test("a head of one generation is reported while it is the current one")
+    func theWritingGenerationReportsItsHead() {
+        let h = Harness()
+        h.read()
+        h.respond(206, range: "bytes 0-99999/100000", etag: "\"v1\"")
+        #expect(headEnd(h) == 0, "nothing on disk yet")
+        h.body(100)
+        #expect(headEnd(h) == 100)
+    }
+
+    @Test("a head whose bytes the unknown-length window dropped is not reported")
+    func aDroppedHeadIsNotReported() {
+        let h = Harness(unknownLengthWindow: 1000)
+        h.read()
+        h.respond(206, range: "bytes 0-99999/*", etag: "\"v1\"")
+        h.body(5000)
+        h.read(100)
+        #expect(headEnd(h) == 5000)
+        h.read(4000)
+        h.read(900)
+        #expect(headEnd(h) == 0)
+    }
+
+    @Test("a deleted file reports no head")
+    func aDeletedFileHasNoHead() {
+        let h = Harness()
+        h.read()
+        h.respond(206, range: "bytes 0-9999/10000", etag: "\"v1\"")
+        h.body(4000)
+        h.read(4000)
+        h.run(h.machine.certificateRejected(attempt: h.requests.last!.attempt, now: h.now))
+        #expect(headEnd(h) == 0)
+    }
+
+    @Test("a restart answered with a different strong tag, weak tag or Last-Modified reports no head")
+    func aChangedIdentityHasNoHead() throws {
+        let answers: [(String?, String?)] = [
+            ("\"v2\"", Self.firstDate), ("W/\"v2\"", Self.firstDate), ("\"v1\"", Self.secondDate), (nil, Self.firstDate), ("\"v1\"", nil),
+        ]
+        for (etag, lastModified) in answers {
+            let h = try Self.headThenHole()
+            h.respond(206, range: "bytes 50000-99999/100000", etag: etag, lastModified: lastModified)
+            #expect(headEnd(h) == 0, "\(etag ?? "-") \(lastModified ?? "-")")
+        }
+    }
+
+    @Test("a weak tag verbatim the same keeps the head")
+    func aSameWeakTagKeepsTheHead() throws {
+        let h = try Self.headThenHole(etag: "W/\"v1\"", lastModified: nil)
+        h.respond(206, range: "bytes 50000-99999/100000", etag: "W/\"v1\"")
+        #expect(headEnd(h) == 100)
+    }
+
+    @Test("without validators the same total keeps the head")
+    func theSameTotalKeepsAnUnvalidatedHead() throws {
+        let h = try Self.headThenHole(etag: nil, lastModified: nil)
+        h.respond(206, range: "bytes 50000-99999/100000")
+        #expect(headEnd(h) == 100)
+    }
+
+    @Test("without validators or a total nothing proves the head")
+    func noTotalLeavesAnUnvalidatedHeadUnproven() throws {
+        let h = try Self.headThenHole(range: "bytes 0-99999/*", etag: nil, lastModified: nil)
+        h.respond(206, range: "bytes 50000-99999/*")
+        #expect(headEnd(h) == 0)
+    }
+
+    @Test("an identity that changed and changed back stays without a head")
+    func aChangeIsNotUndone() throws {
+        let h = try Self.headThenHole()
+        h.respond(206, range: "bytes 50000-99999/100000", etag: "W/\"v2\"", lastModified: Self.firstDate)
+        #expect(headEnd(h) == 0)
+        h.body(100)
+        h.read(100)
+        h.end(error: -1005)
+        try h.machine.seek(to: 80000)
+        h.clock.advance(by: 0.1)
+        h.respond(206, range: "bytes 80000-99999/100000", etag: "\"v1\"", lastModified: Self.firstDate)
+        #expect(headEnd(h) == 0)
+    }
+
     /// A whole body from byte 0 is a new response's bytes, compared at the overlap; its base and
     /// frontier stand, so the generation does too.
     @Test("a resume answered with a whole body takes its identity; one answered 206 keeps the first")

@@ -37,6 +37,23 @@ extension GrowingFileByteSourceTests {
         XCTAssertNotNil(GrowingFileStore(directory: directory).completedFile(for: server.url))
     }
 
+    func testTheBytesBelowHeadEndAreTheBodysEvenWhenTheReaderIsElsewhere() throws {
+        let body = makeBody(256 * 1024)
+        let server = try startServer(body: body)
+        server.etags = ["\"v1\""]
+        let source = makeSource(server.url, clock: ManualGrowingFileClock())
+        XCTAssertEqual(try read(source, 1000), body[0..<1000])
+        try source.seek(to: 200 * 1024)
+        XCTAssertEqual(try read(source, 1000), body[(200 * 1024)..<(200 * 1024 + 1000)])
+        XCTAssertTrue(waitUntil { source.snapshot.headEnd >= 1000 }, "the head was never reported")
+        let snapshot = source.snapshot
+        let file = try FileHandle(forReadingFrom: XCTUnwrap(snapshot.fileURL))
+        defer { try? file.close() }
+        let head = try XCTUnwrap(file.read(upToCount: Int(snapshot.headEnd)))
+        XCTAssertEqual(head, body[0..<Int(snapshot.headEnd)])
+        source.cancel()
+    }
+
     func testAChangedETagOnALaterTransactionDiscardsTheFile() throws {
         let first = makeBody(256 * 1024), second = makeBody(256 * 1024, seed: 7)
         let server = try startServer(body: first)

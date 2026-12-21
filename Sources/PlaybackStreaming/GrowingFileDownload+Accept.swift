@@ -93,9 +93,9 @@ extension GrowingFileDownload {
         }
         // A whole body is a new response's bytes from 0, kept in this generation since its base
         // and frontier stand; a 206 continues the body the identity already names.
-        if status != 206 { recordIdentity(response) }
         if tx.totalLength == nil { current?.totalLength = range?.total ?? (status == 206 ? nil : wholeLength) }
         lastKnownTotalLength = current?.totalLength
+        if status != 206 { recordIdentity(response) }
         if let total = current?.totalLength { effects.append(.makeRoom(bytes: total - resumeAt)) }
         if finalURL == nil { finalURL = response.url }
         recordResponse(tx, status: status, now: now)
@@ -210,6 +210,10 @@ extension GrowingFileDownload {
     private mutating func recordIdentity(_ response: Response) {
         responseEntityTag = response.entityTag
         responseLastModified = response.lastModified
+        file.accepted(
+            generation: generation,
+            .init(entityTag: response.entityTag, lastModified: response.lastModified, totalLength: lastKnownTotalLength)
+        )
     }
 
     /// An accepted response to `tx`'s current request: its latency, and the startup's first answer.
