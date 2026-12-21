@@ -1010,7 +1010,10 @@ final class TransportTests: XCTestCase {
         // The burst's seeks can cross b before `playing` (the stretch's silence stands for b at clock 0),
         // so only a crossing after it counts.
         let isPlaying = OSAllocatedUnfairLock(initialState: false)
-        let transport = Transport<String>(output: output, timer: DispatchPumpTimer(), executor: SerialQueueExecutor()) { event in
+        // The fake stretch: at this 8 Hz format AUiPodTimeOther's block is under a frame and its render never
+        // returns, hanging the queue whenever the burst leaves a rate other than 1 as the items are pulled.
+        let transport = Transport<String>(output: output, timer: DispatchPumpTimer(), executor: SerialQueueExecutor(),
+                                          stretch: FakeStretchUnit.stretch()) { event in
             XCTAssertFalse(Thread.isMainThread)
             switch event {
             case .status(.playing):
