@@ -31,8 +31,6 @@ struct GrowingFileDownload {
     /// The decoder's read position.
     private(set) var offset: Int64 = 0
     var generation = 0
-    /// Reads that have parked at the frontier so far.
-    private(set) var parks = 0
     /// When the current read first parked; cleared by ``endRead()`` when the read returns or throws,
     /// so a wake that re-parks (a retry, a restart) keeps the original time.
     private(set) var readWaitingSince: TimeInterval?
@@ -183,9 +181,8 @@ struct GrowingFileDownload {
         interrupted = false
     }
 
-    /// A read of up to `maxLength` bytes at the decoder's position. `isRecheck` re-runs the
-    /// decision of a read that just parked, so it is not a new park.
-    mutating func read(maxLength: Int, now: TimeInterval, isRecheck: Bool = false) -> ReadStep {
+    /// A read of up to `maxLength` bytes at the decoder's position.
+    mutating func read(maxLength: Int, now: TimeInterval) -> ReadStep {
         ran(now: now)
         let opened = readOpened
         readOpened = false
@@ -238,7 +235,6 @@ struct GrowingFileDownload {
             return step(.again)
         case .wait:
             if let reason = failure { return reportFailure(reason) }
-            if !isRecheck { parks += 1 }
             readWaitingSince = readWaitingSince ?? now
             if !recheckPending {
                 recheckPending = true

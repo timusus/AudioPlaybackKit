@@ -160,6 +160,7 @@ public final class GrowingFileByteSource: NSObject, StreamByteReader, GrowingFil
     /// The machine's name for `task`'s request.
     private var attempt = 0
     private var requestsSent = 0
+    private var parks = 0
 
     /// Requests issued so far: a test asserts "nothing was sent" on this, at once, instead of
     /// waiting to see whether the server hears one.
@@ -288,8 +289,9 @@ public final class GrowingFileByteSource: NSObject, StreamByteReader, GrowingFil
         locked { machine.willSeek(generation: generation) }
     }
 
-    /// Reads that have parked at the frontier so far: what a test waits on instead of a clock.
-    var parkCount: Int { locked { machine.parks } }
+    /// Waits a read has begun at the frontier so far: what a test waits on instead of a clock.
+    /// Counted under `condition` as the wait begins, so a wake sent after seeing it is never missed.
+    var parkCount: Int { locked { parks } }
 
     /// What the first accepted response cost, for the start timing. Times are the clock's:
     /// `systemUptime` seconds outside a test.
@@ -331,10 +333,8 @@ public final class GrowingFileByteSource: NSObject, StreamByteReader, GrowingFil
         condition.lock()
         defer { condition.unlock() }
         defer { machine.endRead() }
-        var isRecheck = false
         while true {
-            let step = machine.read(maxLength: maxLength, now: clock.now, isRecheck: isRecheck)
-            isRecheck = false
+            let step = machine.read(maxLength: maxLength, now: clock.now)
             // A read step's effects never defer work today. If one did, performUnlocked would drop
             // the lock between this decision and condition.wait(), and a .park could miss its wake.
             performUnlocked(runLocked(step.effects))
@@ -363,9 +363,9 @@ public final class GrowingFileByteSource: NSObject, StreamByteReader, GrowingFil
                     announcedWait = true
                     performUnlocked([Deferred.emit(.readWaiting(since: since))])
                     // Bytes may have landed while the lock was down, and their wake with it.
-                    isRecheck = true
                     continue
                 }
+                parks += 1
                 changeHook?()
                 condition.wait()
             case .again:
