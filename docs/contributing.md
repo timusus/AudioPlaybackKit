@@ -1,9 +1,8 @@
 # Contributing: tests, FFmpeg and releases
 
 For the pull-request process (discuss first) see [CONTRIBUTING.md](../CONTRIBUTING.md). The
-commands to build, test and release, the FFmpeg licence rules, the layout and the engineering
-principles are in [CLAUDE.md](../CLAUDE.md). This page holds what those do not say. The repository has no hosted CI:
-`scripts/test-all` locally plus `scripts/release.sh` is the gate.
+test commands, the FFmpeg licence rules and the conventions are in [CLAUDE.md](../CLAUDE.md). This page
+holds what those do not say. CI tests every PR; releases are tested and published locally by `scripts/release.sh`.
 
 ## Test suites
 
@@ -73,7 +72,7 @@ over real `SecTrust`s (`GrowingFileConnectionPolicyTests`), not through a `URLSe
 
 `Frameworks/FFmpeg.xcframework` has three slices (ios-arm64, ios-arm64-simulator, macos-arm64), each one
 dynamic `FFmpeg.framework` of libavformat, libavcodec, libswresample and libavutil linked against the
-system `z`, `iconv` and the CoreMedia family, plus the LGPL text and `VERSION.txt` (tag, exact configure
+system zlib only, plus the LGPL text and `VERSION.txt` (tag, exact configure
 flags, applied patches, linkage: read it to see what a build contains). The script also installs the
 headers into `Sources/CFFmpeg/include`, beside the hand-written `CFFmpeg` module map.
 
